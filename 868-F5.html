@@ -1,0 +1,1147 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><script>
+/* GD_SERVER: GD servers this page plays online through (level browser, songs, Geode's mod index, Globed), tried in
+   order: the first that answers is used, and the next one takes over if it stops answering. Each is serve.py started
+   with --allow-origin for this page's address, or deployment/server.mjs with GD_ALLOWED_ORIGINS.
+   GD_FILES: where the game files are, tried in order; the folder this page is served from is tried last.
+   Test overrides: ?server=URL,URL and ?files=URL,URL */
+const GD_SERVER = ["http://127.0.0.1:8120/"];
+const GD_FILES = ["https://cdn.jsdelivr.net/gh/web-ports/geometry-dash@latest/", "https://raw.githack.com/web-ports/geometry-dash/main/", "https://raw.githubusercontent.com/web-ports/geometry-dash/main/"];
+(() => {
+  const q = new URLSearchParams(location.search), folder = value => { const u = new URL(value.trim(), location.href); if (!/^https?:$/.test(u.protocol)) throw new Error('not http'); if (!u.pathname.endsWith('/')) u.pathname += '/'; u.search = u.hash = ''; return u.href; };
+  const list = (param, fallback) => (q.get(param) ? q.get(param).split(',') : [].concat(fallback)).filter(Boolean).map(folder);
+  const servers = list('server', GD_SERVER), files = list('files', GD_FILES);
+  if (/^https?:$/.test(location.protocol)) { const own = folder('./'); if (!files.includes(own)) files.push(own); }
+  const base = document.createElement('base'); base.href = files[0]; document.head.prepend(base);
+  const nativeFetch = globalThis.fetch.bind(globalThis), retry = new Set([403, 404, 429, 500, 502, 503, 504]);
+  let server = 0;
+  Object.defineProperty(globalThis, 'GD_SERVER_URL', { get: () => servers[server] });
+  globalThis.GD_FILE_HOSTS = files;
+  // The first GD server that answers /mods/status. With none, the game still starts, without online features.
+  globalThis.gdServerReady = (async () => {
+    const answers = servers.map(url => nativeFetch(url + 'mods/status', { cache: 'no-store', signal: AbortSignal.timeout(5000) }).then(r => r.ok, () => false));
+    for (let i = 0; i < servers.length; i++) if (await answers[i]) { server = i; return servers[i]; }
+    console.warn('[gd-server] no GD server answered:', servers.join(', '));
+    return null;
+  })();
+  // File requests go to the first host that has the file; a host that is down, refusing or missing the files is
+  // skipped from then on.
+  let preferred = 0;
+  globalThis.fetch = async (input, init) => {
+    const request = input instanceof Request ? input : null, url = request ? request.url : String(input);
+    if (url === 'vnet') {                                                   // the runtime's network relay
+      const using = server;
+      try { return await nativeFetch(servers[using] + 'vnet', init); }
+      catch (error) {
+        if (!init?.signal?.aborted && servers.length > 1 && using === server) { server = (using + 1) % servers.length; console.warn('[gd-server] switching to', servers[server]); }
+        throw error;
+      }
+    }
+    const absolute = new URL(url, document.baseURI).href, host = files.findIndex(prefix => absolute.startsWith(prefix));
+    if (host < 0 || (request?.method || init?.method || 'GET').toUpperCase() !== 'GET') return nativeFetch(input, init);
+    const path = absolute.slice(files[host].length);
+    let last, failed = false;
+    for (let k = 0; k < files.length; k++) {
+      const i = (preferred + k) % files.length;
+      try {
+        const response = await nativeFetch(request ? new Request(files[i] + path, request) : files[i] + path, init);
+        if (!retry.has(response.status)) { if (failed) preferred = i; return response; }
+        last = response; failed = true;
+      } catch (error) {
+        if (init?.signal?.aborted || request?.signal?.aborted) throw error;
+        last = error; failed = true;
+      }
+    }
+    if (last instanceof Response) return last;
+    throw last;
+  };
+})();
+</script><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<style>
+  :root { color-scheme: dark; --bg: #07080a; --panel: rgba(12, 14, 18, 0.86); --ink: #e8ecf1; --dim: #8b95a3; --accent: #5fbf3f; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: grid; place-items: center; }
+  canvas { display: block; background: #000; outline: none; image-rendering: auto; }
+  #overlay { position: fixed; inset: 0; display: grid; place-items: center; background: radial-gradient(ellipse at center, rgba(20, 24, 30, 0.75), rgba(0, 0, 0, 0.95)); transition: opacity .4s; }
+  #overlay.hidden { opacity: 0; pointer-events: none; }
+  .card { width: min(520px, calc(100vw - 32px)); text-align: center; padding: 28px 24px; }
+  .card h1 { margin: 0 0 6px; font-size: 34px; letter-spacing: .02em; }
+  .card p { margin: 0 0 22px; color: var(--dim); }
+  .resolution { display: block; margin: 0 0 16px; color: var(--dim); }
+  select { font: inherit; color: var(--ink); background: #151820; border: 1px solid #404550; border-radius: 6px; padding: 5px 9px; margin-left: 6px; }
+  #resolution-hud { font-size: 12px; }
+  #play { font: inherit; font-size: 17px; font-weight: 600; color: #111; background: var(--accent); border: 0; border-radius: 10px; padding: 12px 34px; cursor: pointer; }
+  #play:disabled { opacity: .5; cursor: default; }
+  #status { margin-top: 18px; min-height: 1.4em; color: var(--dim); font-variant-numeric: tabular-nums; }
+  #startup-log { display: none; max-height: 180px; overflow: auto; margin: 14px 0 0; padding: 10px; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; background: #050607; border: 1px solid #30343b; border-radius: 6px; color: #b5c0ca; font: 11px/1.4 ui-monospace, monospace; }
+  #startup-log.show { display: block; }
+  #bar { height: 4px; margin-top: 10px; background: rgba(255,255,255,.08); border-radius: 2px; overflow: hidden; }
+  #bar > div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  #bar.indeterminate > div { width: 35% !important; transition: none; animation: loading-sweep 1.4s ease-in-out infinite; }
+  @keyframes loading-sweep { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+  #hud { position: fixed; top: 8px; right: 10px; display: flex; gap: 8px; align-items: center; opacity: .0; transition: opacity .3s; }
+  body:hover #hud, #hud.show { opacity: 1; }
+  #hud button { font: inherit; font-size: 12px; color: var(--ink); background: var(--panel); border: 1px solid rgba(255,255,255,.1); border-radius: 7px; padding: 4px 10px; cursor: pointer; }
+  #fps { font: 12px ui-monospace, monospace; color: var(--dim); background: var(--panel); padding: 4px 8px; border-radius: 7px; display: none; }
+  #log { position: fixed; left: 0; right: 0; bottom: 0; height: 38vh; margin: 0; padding: 8px 12px; overflow: auto; white-space: pre-wrap; font: 11px/1.35 ui-monospace, monospace; color: #9aa6b4; background: rgba(5, 6, 8, .92); border-top: 1px solid #222; display: none; }
+  #hint { position: fixed; bottom: 10px; left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--dim); background: var(--panel); padding: 5px 12px; border-radius: 8px; opacity: 0; transition: opacity .4s; pointer-events: none; }
+  #hint.show { opacity: 1; }
+  #busy { position: fixed; right: 18px; bottom: 18px; display: flex; align-items: center; gap: 10px; font-size: 13px; color: #fff; background: rgba(0,0,0,.55); padding: 8px 14px; border-radius: 10px; opacity: 0; transition: opacity .3s; pointer-events: none; }
+  #busy.show { opacity: 1; }
+  #mod-install { position: fixed; z-index: 3; bottom: 18px; left: 18px; max-width: min(460px, calc(100vw - 36px)); padding: 12px 16px; background: #171717; border: 1px solid #777; font: 14px/1.4 system-ui, sans-serif; }
+  #mod-install[hidden], #mod-restart[hidden], #mod-crash[hidden], #mod-crash-text[hidden] { display: none; }
+  #mod-install.crashed { max-width: min(900px, calc(100vw - 36px)); }
+  #mod-crash-text { margin: 8px 0 0; max-height: 45vh; overflow: auto; white-space: pre-wrap; word-break: break-all; user-select: text; -webkit-user-select: text; font: 11px/1.35 ui-monospace, Consolas, monospace; color: #ddd; background: #0b0b0b; border: 1px solid #444; padding: 6px; }
+  #mod-warning[hidden] { display: none; }
+  #mod-warning { display: block; margin-bottom: 10px; color: #ffe572; font: bold 20px/1.25 system-ui, sans-serif; }
+  #mod-install.preparing { top: 18px; bottom: auto; left: 50%; transform: translateX(-50%); width: min(720px, calc(100vw - 36px)); max-width: none; border: 3px solid #ffe572; background: #17150b; z-index: 5; }
+  #mod-warning small { display: block; margin-top: 6px; color: #fff; font: 14px/1.4 system-ui, sans-serif; }
+  #loading-text { color: #fff; font: 24px/1.4 system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+  #mod-restart, #mod-crash { margin-top: 8px; padding: 6px 12px; cursor: pointer; }
+  #mod-jobs:empty { display: none; }
+  .mod-job { margin-top: 8px; }
+  .mod-job small { display: block; color: #ccc; }
+  .mod-job progress { display: block; width: 100%; height: 8px; margin-top: 5px; accent-color: #5fbf3f; }
+  #busy i { width: 16px; height: 16px; border: 2px solid rgba(255,255,255,.3); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; will-change: transform; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  html, body { background: #000; color: #fff; font: initial; line-height: 1.4; }
+  #overlay { background: #000; }
+  .card p, #status { color: #fff; }
+  #play { color: #000; background: #fff; border: 1px solid #fff; border-radius: 0; font: inherit; padding: 10px 32px; }
+  #startup-log { background: #222; color: #fff; border: 1px solid #555; border-radius: 0; font-family: monospace; }
+  #bar > div { background: #fff; }
+  #bar.indeterminate { visibility: hidden; }
+  .resolution, #resolution-hud, #bvsync, #bmouse, #bfps { display: none; }
+
+  html, body { overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+  canvas { touch-action: none; }
+  #site { position: fixed; z-index: 4; top: 0; left: 50%; transform: translateX(-50%); display: flex; gap: 4px; opacity: .35; transition: opacity .2s; }
+  #site:hover, #site.open, #site:focus-within { opacity: 1; }
+  #site button { font: 12px/1 system-ui, sans-serif; color: #fff; background: rgba(0,0,0,.65); border: 1px solid #666; border-top: 0; padding: 4px 12px 5px; cursor: pointer; touch-action: manipulation; }
+  #site-menu { position: fixed; z-index: 4; top: 24px; left: 50%; transform: translateX(-50%); width: min(440px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); overflow: auto; padding: 12px 14px; background: #171717; border: 1px solid #777; color: #fff; font: 14px/1.4 system-ui, sans-serif; }
+  #site-menu p { margin: 0; }
+  #site-menu button { margin: 8px 6px 0 0; padding: 6px 12px; font: inherit; cursor: pointer; touch-action: manipulation; }
+  #site-menu small { display: block; margin-top: 10px; color: #bbb; }
+  #site-menu[hidden], #touch-tools[hidden], #touch-arrows[hidden], #kbd-btn[hidden], #offline-remove[hidden] { display: none; }
+  #kbd-input { position: fixed; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; }
+  #touch-arrows { position: fixed; z-index: 3; left: max(14px, env(safe-area-inset-left)); bottom: 16px; display: flex; gap: 16px; }
+  #touch-arrows button { width: 78px; height: 78px; border-radius: 50%; font: 28px/1 system-ui, sans-serif; color: #fff; background: rgba(255,255,255,.15); border: 2px solid rgba(255,255,255,.45); touch-action: none; }
+  #touch-arrows button.down { background: rgba(255,255,255,.4); }
+  #rotate { position: fixed; inset: 0; z-index: 6; display: none; place-items: center; padding: 24px; text-align: center; background: #000; color: #fff; font: 20px/1.4 system-ui, sans-serif; }
+  @media (orientation: portrait) and (pointer: coarse) { #rotate { display: grid; } }
+</style>
+<meta name="theme-color" content="#000000"><meta name="mobile-web-app-capable" content="yes"></head>
+<body>
+<div id="stage"><canvas id="canvas" width="1280" height="720" tabindex="0"></canvas></div>
+<div id="hint">Keyboard and mouse work as on PC</div>
+<div id="busy"><i></i><span>Loading...</span></div>
+<pre id="log"></pre>
+<div id="site"><button id="site-btn" aria-expanded="false" aria-controls="site-menu">&#9662; Menu</button><button id="kbd-btn" hidden aria-label="Type text">&#9000; Type</button></div>
+<div id="site-menu" hidden role="dialog" aria-label="Site menu">
+  <p id="offline-status" role="status">Not saved for offline play.</p>
+  <button id="offline-save">Save for offline play</button><button id="offline-remove" hidden>Remove offline copy</button>
+  <div id="touch-tools" hidden><button id="fullscreen-btn">Full screen</button><button id="arrows-btn" aria-pressed="false">Show left/right buttons</button></div>
+  <small>To play a level without internet: open it in Geometry Dash while online so it downloads, and download its song. It stays in your Saved levels.</small>
+</div>
+<input id="kbd-input" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" aria-label="Type into the game">
+<div id="touch-arrows" hidden><button data-vk="65" data-sc="30" aria-label="Move left">&#9664;</button><button data-vk="68" data-sc="32" aria-label="Move right">&#9654;</button></div>
+<div id="rotate">Turn your device sideways to play.</div>
+<div id="mod-install" hidden role="status"><strong id="mod-warning" hidden>DO NOT CLOSE OR REFRESH THIS TAB<small>Keep this tab open until mod preparation finishes. Large mods can take several minutes.</small></strong><span id="mod-status"></span><div id="mod-jobs"></div><button id="mod-restart" hidden>Restart to load installed mods</button> <button id="mod-crash" hidden>Save crash details</button><pre id="mod-crash-text" hidden></pre></div>
+<div id="overlay"><div class="card">
+  <div id="loading-text" role="status" aria-live="polite">Starting Geometry Dash...</div>
+  <pre id="startup-log" role="log" aria-live="polite"></pre>
+  <div id="status"></div>
+  <div id="bar"><div></div></div>
+</div></div>
+<script>/* split-loader.js */
+/* Exact runtime routes, bounded transfers and ordered Blob reconstruction. */
+function createSplitLoader(assets, element, {baseURL=document.baseURI, concurrency=2, streaming=false}={}) {
+  if (streaming) return createSplitStreamLoader(assets, element, baseURL);
+  if (!element || !Number.isInteger(concurrency) || concurrency<1) throw new Error('Invalid split loader configuration');
+  const originalFetch=window.fetch.bind(window), routes=new Map();
+  const key=url=>new URL(url,baseURL).href.split('#')[0];
+  const totalBytes=assets.reduce((sum,a)=>sum+a.parts.reduce((n,p)=>n+p.bytes,0),0);
+  let loadedBytes=0, failed=false, promise, lastPaint=0;
+  const paint=force=>{
+    if(failed)return;
+    const now=performance.now();if(!force&&now-lastPaint<50)return;lastPaint=now;
+    element.textContent=`LOADING... ${(loadedBytes/1048576).toFixed(2)} MB / ${(totalBytes/1048576).toFixed(2)} MB`;
+  };
+  async function partBlob(part) {
+    const response=await originalFetch(new URL(part.url,baseURL));
+    if(!response.ok)throw new Error(`Unable to load ${part.url} (HTTP ${response.status})`);
+    const chunks=[];let received=0;
+    if(response.body){
+      const reader=response.body.getReader();
+      for(;;){const {done,value}=await reader.read();if(done)break;
+        received+=value.byteLength;loadedBytes+=value.byteLength;chunks.push(value);paint(false);
+        if(received>part.bytes){await reader.cancel();throw new Error(`Oversized part: ${part.url}`);}
+      }
+    }else{const data=await response.arrayBuffer();received=data.byteLength;loadedBytes+=received;chunks.push(data);}
+    if(received!==part.bytes)throw new Error(`Incomplete part: ${part.url}`);
+    // Keep raw stream chunks until the logical asset is constructed. Chaining
+    // many large, still-transporting Blob references can break in Chromium.
+    paint(true);return chunks;
+  }
+  const resolveAsset=url=>{try{return routes.get(key(url))||url;}catch{return url;}};
+  async function downloadAll(){
+    paint(true);
+    const tasks=assets.flatMap((asset,ai)=>asset.parts.map((part,pi)=>({part,ai,pi})));
+    const pieces=assets.map(a=>new Array(a.parts.length));let next=0;
+    try{
+      await Promise.all(Array.from({length:Math.min(concurrency,tasks.length)},async()=>{
+        while(!failed&&next<tasks.length){const {part,ai,pi}=tasks[next++];pieces[ai][pi]=await partBlob(part);}
+      }));
+      for(let ai=0;ai<assets.length;ai++){
+        const asset=assets[ai],blob=new Blob(pieces[ai].flat(),{type:asset.type||'application/octet-stream'});
+        if(blob.size!==asset.bytes)throw new Error(`Incomplete merge: ${asset.url}`);
+        routes.set(key(asset.url),URL.createObjectURL(blob));
+        pieces[ai]=null;
+      }
+      window.fetch=(input,init)=>{
+        const url=input instanceof Request?input.url:String(input),mapped=resolveAsset(url);
+        return originalFetch(mapped===url?input:input instanceof Request?new Request(mapped,input):mapped,init);
+      };
+      const open=XMLHttpRequest.prototype.open;
+      XMLHttpRequest.prototype.open=function(method,url,...rest){return open.call(this,method,resolveAsset(String(url)),...rest);};
+      paint(true);
+    }catch(error){failed=true;element.textContent='Loading failed: '+error.message;throw error;}
+  }
+  addEventListener('pagehide',event=>{if(!event.persisted)for(const url of routes.values())URL.revokeObjectURL(url);});
+  return {download:()=>promise||(promise=downloadAll()),resolveAsset,
+    releaseAssets(urls){for(const url of urls){const id=key(url),blob=routes.get(id);if(blob){URL.revokeObjectURL(blob);routes.delete(id);}}},
+    get loadedBytes(){return loadedBytes;},get totalBytes(){return totalBytes;}};
+}
+
+// Startup files are consumed once by fetch. Deliver a single ordered stream
+// without allocating or transporting a second full-sized Blob in the browser.
+function createSplitStreamLoader(assets, element, baseURL) {
+  const originalFetch=window.fetch.bind(window), routes=new Map();
+  const key=url=>new URL(url,baseURL).href.split('#')[0];
+  const totalBytes=assets.reduce((n,a)=>n+a.bytes,0), received=assets.map(()=>0);
+  let installed=false, loadedBytes=0, failed=false, lastPaint=0;
+  const paint=force=>{
+    if(failed)return;
+    const now=performance.now();if(!force&&now-lastPaint<50)return;lastPaint=now;
+    element.textContent=`LOADING... ${(loadedBytes/1048576).toFixed(2)} MB / ${(totalBytes/1048576).toFixed(2)} MB`;
+  };
+  assets.forEach((asset,index)=>{
+    if(asset.parts.reduce((n,p)=>n+p.bytes,0)!==asset.bytes)throw new Error('Invalid split asset size');
+    routes.set(key(asset.url),{asset,index});
+  });
+  function responseFor({asset,index},signal) {
+    let partIndex=0, reader=null, partBytes=0, offset=0, cancelled=false;
+    const stream=new ReadableStream({
+      async pull(controller) {
+        try {
+          while(!cancelled) {
+            if(!reader) {
+              if(partIndex===asset.parts.length) {
+                if(offset!==asset.bytes)throw new Error(`Incomplete merge: ${asset.url}`);
+                paint(true);controller.close();return;
+              }
+              const part=asset.parts[partIndex];
+              const response=await originalFetch(new URL(part.url,baseURL),{signal});
+              if(!response.ok)throw new Error(`Unable to load ${part.url} (HTTP ${response.status})`);
+              if(!response.body)throw new Error(`Streaming unavailable: ${part.url}`);
+              reader=response.body.getReader();partBytes=0;
+            }
+            const {done,value}=await reader.read(), part=asset.parts[partIndex];
+            if(cancelled)return;
+            if(done) {
+              reader.releaseLock();reader=null;
+              if(partBytes!==part.bytes)throw new Error(`Incomplete part: ${part.url}`);
+              partIndex++;continue;
+            }
+            partBytes+=value.byteLength;
+            if(partBytes>part.bytes)throw new Error(`Oversized part: ${part.url}`);
+            offset+=value.byteLength;
+            const unique=Math.max(0,offset-received[index]);
+            loadedBytes+=unique;received[index]=Math.max(received[index],offset);
+            paint(false);controller.enqueue(value);return;
+          }
+        } catch(error) {
+          cancelled=true;failed=true;element.textContent='Loading failed: '+error.message;
+          if(reader)reader.cancel().catch(()=>{});
+          controller.error(error);
+        }
+      },
+      cancel(reason) {cancelled=true;return reader?.cancel(reason);}
+    },{highWaterMark:0});
+    return new Response(stream,{headers:{'Content-Type':asset.type||'application/octet-stream','Content-Length':String(asset.bytes)}});
+  }
+  return {
+    download:async()=>{
+      if(installed)return;installed=true;paint(true);
+      window.fetch=(input,init)=>{
+        const url=input instanceof Request?input.url:String(input),route=routes.get(key(url));
+        if(!route)return originalFetch(input,init);
+        const request=input instanceof Request?new Request(input,init):new Request(new URL(url,document.baseURI),init);
+        if(request.method==='HEAD')return Promise.resolve(new Response(null,{headers:{'Content-Type':route.asset.type||'application/octet-stream','Content-Length':String(route.asset.bytes)}}));
+        if(request.method!=='GET')return Promise.resolve(new Response(null,{status:405}));
+        return Promise.resolve(responseFor(route,request.signal));
+      };
+    },
+    resolveAsset:url=>url,
+    releaseAssets(){},
+    get loadedBytes(){return loadedBytes;},get totalBytes(){return totalBytes;}
+  };
+}
+
+</script>
+<script>/* save-migration.js */
+/* Atomically preserve old saves in a separate Geode 6 browser namespace.
+   Old native mod archives are retained as backups, outside the active mod dir. */
+async function migrateGDSaves() {
+  if(!indexedDB.databases)return;
+  const targetName='gd_port_v6',candidates=(await indexedDB.databases()).filter(item=>item.name&&item.name!==targetName);
+  candidates.sort((a,b)=>(a.name==='gd_port'?-1:0)-(b.name==='gd_port'?-1:0));
+  const open=(name,create=false)=>new Promise((ok,no)=>{
+    const q=indexedDB.open(name,1);q.onupgradeneeded=()=>{if(create&&!q.result.objectStoreNames.contains('files'))q.result.createObjectStore('files');};
+    q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);
+  });
+  const target=await open(targetName,true);
+  try {
+    const count=await new Promise((ok,no)=>{const q=target.transaction('files','readonly').objectStore('files').count();q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);});
+    if(count)return;
+    for(const candidate of candidates){
+      const source=await open(candidate.name);
+      try {
+        if(!source.objectStoreNames.contains('files'))continue;
+        const keys=await new Promise((ok,no)=>{const q=source.transaction('files','readonly').objectStore('files').getAllKeys();q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error);});
+        if(!keys.some(key=>/^c:\\users\\[^\\]+\\appdata\\local\\geometrydash\\cc(?:gamemanager|locallevels)\.dat$/i.test(String(key))))continue;
+        await new Promise((ok,no)=>{
+          const reading=source.transaction('files','readonly'),writing=target.transaction('files','readwrite');
+          const input=reading.objectStore('files'),output=writing.objectStore('files');let done=false,failed=false,pending=null,advance=null;
+          const fail=error=>{if(failed)return;failed=true;done=true;try{writing.abort();}catch{}try{reading.abort();}catch{}no(error||new Error('Save upgrade was interrupted'));};
+          writing.oncomplete=()=>{done=true;ok();};writing.onabort=writing.onerror=()=>fail(writing.error);
+          reading.onabort=reading.onerror=()=>fail(reading.error);
+          // Keep both transactions active while one record crosses databases.
+          // Cursor advancement waits for the write, bounding temporary memory.
+          // Each database may only be used inside its own transaction callback.
+          // Exchange one pending record and one cursor acknowledgement between
+          // those callbacks instead of writing from the other database's event.
+          const readPulse=()=>{const q=input.get('\0gd6-migration-pulse');q.onsuccess=()=>{if(done)return;try{if(advance){const cursor=advance;advance=null;cursor.continue();}readPulse();}catch(error){fail(error);}};q.onerror=()=>fail(q.error);};
+          const writePulse=()=>{const q=output.get('\0gd6-migration-pulse');q.onsuccess=()=>{if(done)return;try{if(pending){const item=pending;pending=null;const put=output.put(item.value,item.key);put.onsuccess=()=>{advance=item.cursor;};put.onerror=()=>fail(put.error);}writePulse();}catch(error){fail(error);}};q.onerror=()=>fail(q.error);};
+          readPulse();writePulse();
+          const request=input.openCursor();request.onerror=()=>fail(request.error);
+          request.onsuccess=()=>{
+            const cursor=request.result;if(!cursor){done=true;return;}
+            try {
+              const key=String(cursor.key),next=key.replace(/c:\\game\\geode\\mods\\/i,'c:\\game\\geode\\mods-before-geode6\\');
+              let value=cursor.value;
+              if(key.startsWith('\0rxc-case:') && next!==key){
+                const text=new TextDecoder().decode(value),changed=text.replace(/c:\\game\\geode\\mods\\/i,'c:\\game\\geode\\mods-before-geode6\\');
+                if(changed!==text)value=new TextEncoder().encode(changed).buffer;
+              }
+              pending={cursor,key:next,value};
+            }catch(error){fail(error);}
+          };
+        });
+        return;
+      } finally {source.close();}
+    }
+  } finally {target.close();}
+}
+
+</script>
+<script>/* memory-settings.js */
+/* Geode loader updates replace Geode.dll, which this site compiles ahead of
+   time; only a site rebuild can apply them. Geode's own updater cannot run in
+   a browser: a staged geode\update folder made every start exit immediately.
+   Turn off Geode's supported "Check For Updates" setting and move an already
+   staged update aside (kept, not deleted) in one atomic transaction. */
+async function applyGDPortPolicy() {
+  const root='c:\\game\\geode\\', staged=root+'update\\', kept=root+'update-not-applied\\';
+  const caseKey='\0rxc-case:', settingsPath='c:\\users\\player\\appdata\\local\\geometrydash\\geode\\mods\\geode.loader\\settings.json';
+  // gn-math is built into the site and cannot be removed: its archive is a
+  // read-only base file, and a "disabled" flag is cleared at every start.
+  const savedPath='c:\\users\\player\\appdata\\local\\geometrydash\\geode\\mods\\geode.loader\\saved.json', builtIn=['genizy.gn-math'];
+  const db=await new Promise((resolve,reject)=>{
+    const request=indexedDB.open('gd_port_v6',1);
+    request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+  });
+  try {
+    const transaction=db.transaction('files','readwrite'), files=transaction.objectStore('files');
+    const result={movedUpdate:[],disabledUpdateCheck:false,reenabled:[]};
+    const complete=new Promise((resolve,reject)=>{
+      transaction.oncomplete=resolve;transaction.onerror=transaction.onabort=()=>reject(transaction.error||new Error('Unable to apply browser port settings'));
+    });
+    const fail=error=>{console.error(error);transaction.abort();};
+    const saved=files.get(settingsPath);
+    saved.onsuccess=()=>{
+      try {
+        const settings=saved.result?JSON.parse(new TextDecoder().decode(saved.result)):{};
+        if(!settings||typeof settings!=='object'||Array.isArray(settings))throw new Error('Invalid Geode settings');
+        if(settings['auto-check-updates']===false)return;
+        settings['auto-check-updates']=false;
+        files.put(new TextEncoder().encode(JSON.stringify(settings,null,4)).buffer,settingsPath);
+        result.disabledUpdateCheck=true;
+      } catch(error) { fail(error); }
+    };
+    const loaderSaved=files.get(savedPath);
+    loaderSaved.onsuccess=()=>{
+      try {
+        if(!loaderSaved.result)return;
+        const saved=JSON.parse(new TextDecoder().decode(loaderSaved.result));
+        if(!saved||typeof saved!=='object'||Array.isArray(saved))throw new Error('Invalid Geode saved values');
+        const disabled=builtIn.filter(id=>saved['should-load-'+id]===false);
+        if(!disabled.length)return;
+        for(const id of disabled)delete saved['should-load-'+id];
+        files.put(new TextEncoder().encode(JSON.stringify(saved,null,4)).buffer,savedPath);
+        result.reenabled=disabled;
+      } catch(error) { fail(error); }
+    };
+    const keys=files.getAllKeys();
+    keys.onsuccess=()=>{
+      for(const key of keys.result){
+        if(typeof key!=='string')continue;
+        const isCase=key.startsWith(caseKey), path=isCase?key.slice(caseKey.length):key;
+        if(!path.startsWith(staged))continue;
+        const target=kept+path.slice(staged.length);
+        const value=files.get(key);
+        value.onsuccess=()=>{
+          try {
+            let data=value.result;
+            if(isCase){
+              // The case record holds the original-case path; keep its spelling.
+              const original=new TextDecoder().decode(data);
+              if(original.toLowerCase()!==path)throw new Error('Unexpected case record');
+              data=new TextEncoder().encode(original.slice(0,staged.length-'update\\'.length)+'update-not-applied\\'+original.slice(staged.length)).buffer;
+            } else result.movedUpdate.push(path.slice(staged.length));
+            files.put(data,isCase?caseKey+target:target);
+            files.delete(key);
+          } catch(error) { fail(error); }
+        };
+      }
+    };
+    await complete;
+    if(result.movedUpdate.length)console.warn('A downloaded Geode loader update cannot be applied in the browser; moved to geode\\update-not-applied:',result.movedUpdate.join(', '));
+    return result;
+  } finally {db.close();}
+}
+
+/* Official mod settings for bounded preload and the existing fast PNG path. */
+async function configureGDMemorySettings() {
+  // Fresh website visitors have bundled mods before any archives enter IDB.
+  // Inspect the public file manifest as well as their personal installations.
+  let bundled=[];
+  try {
+    const response=await fetch(new URL('manifest.json',document.baseURI),{cache:'no-cache'});
+    if(response.ok){const manifest=await response.json();bundled=Object.keys(manifest.files||{});}
+  } catch(error) { /* Saved installations still work if this lookup fails. */ }
+  const db=await new Promise((resolve,reject)=>{
+    const request=indexedDB.open('gd_port_v6',1);
+    request.onsuccess=()=>resolve(request.result);request.onerror=()=>reject(request.error);
+  });
+  try {
+    const transaction=db.transaction('files','readwrite'), files=transaction.objectStore('files');
+    const complete=new Promise((resolve,reject)=>{
+      transaction.oncomplete=resolve;transaction.onerror=transaction.onabort=()=>reject(transaction.error||new Error('Unable to save browser memory settings'));
+    });
+    let changed=false;
+    const keys=files.getAllKeys();
+    keys.onsuccess=()=>{
+      const names=[...keys.result,...bundled].filter(key=>typeof key==='string').map(key=>key.replaceAll('/','\\').toLowerCase());
+      for(const [id,key] of [['dankmeme.globed2','force-no-preload'],['prevter.imageplus','disable-png']]){
+        if(!names.some(name=>name.endsWith('\\'+id+'.geode')))continue;
+        const path='c:\\users\\player\\appdata\\local\\geometrydash\\geode\\mods\\'+id+'\\settings.json';
+        const saved=files.get(path);
+        saved.onsuccess=()=>{
+          try {
+            const settings=saved.result?JSON.parse(new TextDecoder().decode(saved.result)):{};
+            if(!settings||typeof settings!=='object'||Array.isArray(settings))throw new Error('Invalid mod settings');
+            if(settings[key]===true)return;
+            settings[key]=true;
+            files.put(new TextEncoder().encode(JSON.stringify(settings,null,4)).buffer,path);
+            changed=true;
+          } catch(error) { transaction.abort(); }
+        };
+      }
+    };
+    await complete;return changed;
+  } finally {db.close();}
+}
+
+</script>
+<script>/* offline.js */
+/* "Save for offline play" needs a service worker on the page's own site; this page loads from GitHub instead. */
+globalThis.gdOffline = (() => {
+  const message = 'Offline play is not available on this page. Levels and songs you download stay saved in this browser.';
+  const api = {
+    supported: () => false, register: async () => false,
+    status: () => ({ saved: null, progress: null, online: navigator.onLine, supported: false }),
+    onChange(listener) { listener(api.status()); return () => {}; },
+    isSaved: async () => false, save: () => Promise.reject(new Error(message)), prune: async () => {}, remove: async () => {},
+    describe: () => message,
+  };
+  return api;
+})();
+</script>
+<script>
+// where the game data (manifest.json + game/) is served from: '' = next to this page, or a CDN base such as
+// 'https://cdn.jsdelivr.net/gh/<user>/<repo>@<tag>/' (build.py pack writes the chunked tree)
+const GAME_BASE = '';
+const PORT_ENV = { GD_PORT_STEAM: 'offline', GD_PORT_APPID: '322170', GD_PORT_GUEST_GL: '1', GD_PORT_GD_MONITOR_RES: '1', GD_PORT_GD_UNCAPPED: '1', GD_PORT_GD_AUTOSAVE: '10', GD_PORT_VNET_RAW: '1', GD_PORT_VNET_PUBLIC: '1', GD_PORT_VNET_HOSTS: 'www.boomlings.com,audio.ngfiles.com,geometrydashfiles.b-cdn.net,www.newgrounds.com', GD_PORT_LENIENT: '0', GD_PORT_DEFER_DLLS: 'geode.node-ids.dll', GD_PORT_EXE_PATH: 'C:\\game\\GeometryDash.exe' };
+(() => {
+  const $ = id => document.getElementById(id);
+  const canvas = $('canvas'), statusEl = $('status');
+  const startupLog = $('startup-log'); let startupLogActive = false, startupLogStart = 0, startupPending = '', startupTimer = 0, lastStartupStatus = '';
+  const flushStartupLog = () => {
+    startupTimer = 0;
+    if (!startupPending) return;
+    startupLog.textContent = (startupLog.textContent + startupPending).slice(-24000);
+    startupPending = '';
+    startupLog.scrollTop = startupLog.scrollHeight;
+  };
+  const appendStartupLog = line => {
+    if (!startupLogActive) return;
+    startupPending += '[' + ((performance.now() - startupLogStart) / 1000).toFixed(1) + 's] ' + line.slice(0, 4000) + '\n';
+    if (startupPending.length > 48000) startupPending = startupPending.slice(-24000);
+    if (!startupTimer) startupTimer = setTimeout(flushStartupLog, 100);
+  };
+  for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
+    const original = console[level].bind(console);
+    console[level] = (...args) => {
+      appendStartupLog('[' + level + '] ' + args.map(v => v instanceof Error ? v.stack || String(v) : String(v)).join(' '));
+      original(...args);
+    };
+  }
+  addEventListener('error', e => {
+    const detail = e.error?.stack || e.message || String(e.error || e);
+    globalThis.__rxcLastError = { message: e.message, stack: detail };
+    appendStartupLog('[error] ' + detail);
+    if (e.error?.stack) console.error('[runtime error] ' + detail);
+    showWasmFailure(e.error);
+  });
+  addEventListener('unhandledrejection', e => {
+    const detail = e.reason?.stack || String(e.reason);
+    globalThis.__rxcLastError = { message: String(e.reason), stack: detail };
+    appendStartupLog('[error] ' + detail);
+    console.error('[runtime rejection] ' + detail);
+    showWasmFailure(e.reason);
+  });
+  const status = s => { statusEl.textContent = s; if (s !== lastStartupStatus) { lastStartupStatus = s; appendStartupLog('[status] ' + s); } };
+  const supported = 'Suspending' in WebAssembly;
+  if (!supported) status('This browser cannot run the game: it lacks WebAssembly JavaScript Promise Integration. Use a current Chrome or Edge, on a computer or an Android device.');
+
+  // physical key (KeyboardEvent.code) -> [virtual key, scan code, extended]
+  const K = {};
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach((ch, i) => { K['Key' + ch] = [65 + i, [0x1E,0x30,0x2E,0x20,0x12,0x21,0x22,0x23,0x17,0x24,0x25,0x26,0x32,0x31,0x18,0x19,0x10,0x13,0x1F,0x14,0x16,0x2F,0x11,0x2D,0x15,0x2C][i], 0]; });
+  for (let d = 0; d <= 9; d++) K['Digit' + d] = [48 + d, d === 0 ? 0x0B : d + 1, 0];
+  Object.assign(K, { Escape: [0x1B, 0x01, 0], Minus: [0xBD, 0x0C, 0], Equal: [0xBB, 0x0D, 0], Backspace: [0x08, 0x0E, 0], Tab: [0x09, 0x0F, 0], BracketLeft: [0xDB, 0x1A, 0], BracketRight: [0xDD, 0x1B, 0],
+    Enter: [0x0D, 0x1C, 0], ControlLeft: [0x11, 0x1D, 0], Semicolon: [0xBA, 0x27, 0], Quote: [0xDE, 0x28, 0], Backquote: [0xC0, 0x29, 0], ShiftLeft: [0x10, 0x2A, 0], Backslash: [0xDC, 0x2B, 0],
+    Comma: [0xBC, 0x33, 0], Period: [0xBE, 0x34, 0], Slash: [0xBF, 0x35, 0], ShiftRight: [0x10, 0x36, 0], NumpadMultiply: [0x6A, 0x37, 0], AltLeft: [0x12, 0x38, 0], Space: [0x20, 0x39, 0],
+    CapsLock: [0x14, 0x3A, 0], F1: [0x70, 0x3B, 0], F2: [0x71, 0x3C, 0], F3: [0x72, 0x3D, 0], F4: [0x73, 0x3E, 0], F5: [0x74, 0x3F, 0], F6: [0x75, 0x40, 0], F7: [0x76, 0x41, 0], F10: [0x79, 0x44, 0],
+    F12: [0x7B, 0x58, 0], Numpad7: [0x67, 0x47, 0], Numpad8: [0x68, 0x48, 0], Numpad9: [0x69, 0x49, 0], NumpadSubtract: [0x6D, 0x4A, 0], Numpad4: [0x64, 0x4B, 0], Numpad5: [0x65, 0x4C, 0],
+    Numpad6: [0x66, 0x4D, 0], NumpadAdd: [0x6B, 0x4E, 0], Numpad1: [0x61, 0x4F, 0], Numpad2: [0x62, 0x50, 0], Numpad3: [0x63, 0x51, 0], Numpad0: [0x60, 0x52, 0], NumpadDecimal: [0x6E, 0x53, 0],
+    NumpadEnter: [0x0D, 0x1C, 1], ControlRight: [0x11, 0x1D, 1], AltRight: [0x12, 0x38, 1], ArrowUp: [0x26, 0x48, 1], ArrowLeft: [0x25, 0x4B, 1], ArrowRight: [0x27, 0x4D, 1], ArrowDown: [0x28, 0x50, 1],
+    Insert: [0x2D, 0x52, 1], Delete: [0x2E, 0x53, 1], Home: [0x24, 0x47, 1], End: [0x23, 0x4F, 1], PageUp: [0x21, 0x49, 1], PageDown: [0x22, 0x51, 1] });
+
+  let M = null, started = false, engineExited = false, releaseGameSlot = null, startupAssets = null;
+  const acquireGameSlot = () => {
+    if (!navigator.locks) return Promise.resolve(true);
+    return new Promise((resolve, reject) => {
+      navigator.locks.request('geometry-dash-runtime', { ifAvailable: true }, async lock => {
+        if (!lock) { resolve(false); return; }
+        const held = new Promise(done => { releaseGameSlot = done; });
+        resolve(true); await held;
+      }).catch(reject);
+    });
+  };
+  addEventListener('pagehide', event => {
+    if (event.persisted) return;
+    // Unwind suspended native stacks only after navigation was confirmed.
+    M?.disposeRuntime?.();
+    // Release audio's reference to the old engine when loading a new mod build.
+    if (M?.audioNode) { M.audioNode.port.onmessage = null; M.audioNode.disconnect(); }
+    if (M?.audioContext) M.audioContext.close().catch(() => {});
+    if (M?.gfxWorker) M.gfxWorker.terminate();
+    if (releaseGameSlot) { releaseGameSlot(); releaseGameSlot = null; }
+    window.rxcAudioLevel = null;
+  });
+  const requestSave = urgent => { if (!engineExited && M && M._rxc_gd_request_save) M._rxc_gd_request_save(urgent ? 1 : 0); };
+  addEventListener('beforeunload', e => { if (started || modWorkPending()) { requestSave(true); e.preventDefault(); e.returnValue = ''; } });
+  const q = new URLSearchParams(location.search);
+  // Resolve against the deployed page, including hosts serving /games/gd/.
+  const siteRoot = new URL(document.baseURI);           // the game files (GD_FILES)
+  const modURL = path => path === 'runtime.json' ? new URL('runtime.json', siteRoot) : new URL('mods/' + path, GD_SERVER_URL);
+  const installTimers = new Map(), watchedJobs = new Set();
+  const installedModHashes = new Set();
+  const packageHash = async data => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',data))).map(byte=>byte.toString(16).padStart(2,'0')).join('');
+  let submittingMods = 0;
+  const modWorkPending = () => submittingMods > 0 || installTimers.size > 0 || [...installJobs.values()].some(job => job.state === 'queued' || job.state === 'building');
+  const updateBuildWarning = () => {
+    const pending = modWorkPending();
+    $('mod-warning').hidden = !pending;
+    $('mod-install').classList.toggle('preparing', pending);
+    if (pending) $('mod-install').hidden = false;
+  };
+  const modStatus = message => { $('mod-install').hidden = false; $('mod-status').textContent = message; };
+  const CRASH_KEY = 'gd-last-crash';
+  const crashText = () => ['Geometry Dash web port crash', new Date().toISOString(), 'runtime ' + (() => { try { return runtime.revision || '?'; } catch (e) { return '?'; } })(), location.pathname, ''].concat(globalThis.__rxcFatalLog || []).join('\n').slice(0, 60000);
+  function crashSave() { try { localStorage.setItem(CRASH_KEY, crashText()); } catch (e) {} }
+  const crashShow = text => { const box = $('mod-crash-text'); box.textContent = text; box.hidden = false; $('mod-install').classList.add('crashed'); };
+  { let previous = null; try { previous = localStorage.getItem(CRASH_KEY); localStorage.removeItem(CRASH_KEY); } catch (e) {}
+    if (previous) { modStatus('The last game session stopped.'); crashShow('The last game session stopped. Its crash details:\n\n' + previous); } }
+  function showWasmFailure(error) {
+    if (!started || !(error instanceof WebAssembly.RuntimeError)) return;
+    engineExited = true;
+    modStatus('The game encountered an error.');
+    $('mod-restart').textContent = 'Restart game'; $('mod-restart').hidden = false;
+  }
+  const installJobs = new Map();
+  const currentInstallJobs = () => {
+    const latest=new Map();
+    for(const job of [...installJobs.values()].sort((a,b)=>(b.created_at||0)-(a.created_at||0)))
+      if(!latest.has(job.mod_id))latest.set(job.mod_id,job);
+    return [...latest.values()];
+  };
+  const renderInstallJobs = () => {
+    const list = $('mod-jobs'); list.replaceChildren();
+    for (const job of currentInstallJobs()) {
+      const row = document.createElement('div'); row.className = 'mod-job';
+      const title = document.createElement('strong'); title.textContent = job.name || job.mod_id; row.append(title);
+      const detail = document.createElement('small');
+      const p = job.progress || {}, parts = [job.error || job.phase || job.state];
+      if (Number.isFinite(p.group)) parts.push(`compilation batch ${p.group}`);
+      if (Number.isFinite(p.completed)) parts.push(`${p.completed.toLocaleString()}${Number.isFinite(p.total) ? ' / ' + p.total.toLocaleString() : ''} ${p.unit || ''}`.trim());
+      if (job.state === 'building' && Number.isFinite(job.started_at)) {
+        const elapsed = Math.max(0, Math.floor(Date.now() / 1000 - job.started_at));
+        parts.push(`${Math.floor(elapsed / 60)}m ${elapsed % 60}s elapsed`);
+      }
+      else if (Number.isFinite(job.elapsed_seconds)) {
+        const elapsed = Math.floor(job.elapsed_seconds);
+        parts.push(`${Math.floor(elapsed / 60)}m ${elapsed % 60}s total`);
+      }
+      detail.textContent = parts.filter(Boolean).join(' / '); row.append(detail);
+      if (job.state === 'queued' || job.state === 'building') {
+        const meter = document.createElement('progress'); meter.setAttribute('aria-label', `${title.textContent}: ${job.phase || job.state}`);
+        if (Number.isFinite(p.total) && p.total > 0 && Number.isFinite(p.completed)) { meter.max = p.total; meter.value = Math.min(p.total, Math.max(0, p.completed)); }
+        row.append(meter);
+      }
+      list.append(row);
+    }
+    const jobs = currentInstallJobs(), pending = jobs.some(job => job.state === 'queued' || job.state === 'building');
+    updateBuildWarning();
+    modStatus(pending ? 'Preparing downloaded mods for the browser' : jobs.some(job => job.state === 'failed') ? 'Mod preparation failed' : 'Mod preparation complete');
+    $('mod-restart').hidden = pending || !M?.__presented;
+  };
+  $('mod-restart').onclick = async () => {
+    $('mod-restart').disabled = true;
+    try {
+      requestSave(true);
+      const until = performance.now() + 20000;
+      do { await new Promise(resolve => setTimeout(resolve, 100)); }
+      while (!engineExited && M?._rxc_gd_save_pending?.() && performance.now() < until);
+      if (!engineExited && M?._rxc_gd_save_pending?.()) throw new Error('The game is still saving. Keep this tab open and retry the restart shortly.');
+      if (await M?.flushPersistentFiles?.() === false) throw new Error('The browser could not save your files. Keep this tab open and retry the restart.');
+      location.reload();
+    } catch (error) { modStatus(error.message); }
+    finally { setTimeout(() => { $('mod-restart').disabled = false; }, 1500); }
+  };
+  const watchInstall = async job => {
+    if (watchedJobs.has(job.job_id)) return;
+    watchedJobs.add(job.job_id);
+    try {
+      while (true) {
+        installJobs.set(job.job_id, job); renderInstallJobs();
+        if (job.state === 'failed' || job.state === 'ready') break;
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        const response = await fetch(modURL('jobs/' + encodeURIComponent(job.job_id)), { cache: 'no-store' });
+        if (!response.ok) throw new Error('Unable to check the installation');
+        job = await response.json();
+      }
+    } catch (error) { modStatus('Mod installation status unavailable: ' + error.message); }
+    finally { watchedJobs.delete(job.job_id); }
+  };
+  const committedFile = (path, data) => {
+    if (!/^c:\\game\\geode\\mods\\[^\\]+\.geode$/i.test(path)) return;
+    clearTimeout(installTimers.get(path));
+    // Geode may flush a download in pieces. Submit a stable committed snapshot.
+    const snapshot = data.slice();
+    installTimers.set(path, setTimeout(async () => {
+      installTimers.delete(path); submittingMods++; updateBuildWarning();
+      try {
+        installedModHashes.add(await packageHash(snapshot));
+        modStatus('Preparing downloaded mod...');
+        const response = await fetch(modURL('install'), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Mod-Filename': path.split('\\').pop() }, body: snapshot });
+        const job = await response.json();
+        if (!response.ok) throw new Error(job.error || 'The website server could not prepare this package');
+        watchInstall(job);
+      } catch (error) { modStatus('Mod installation failed: ' + error.message); }
+      finally { submittingMods--; updateBuildWarning(); }
+    }, 750));
+    updateBuildWarning();
+  };
+  let runtime = { revision: 'baseline', base_url: '', image_url: 'image.bin', defer_dlls: [] };
+  const reconcileSavedMods = async () => {
+    const response = await fetch(modURL('status'), {cache:'no-store'});
+    if (!response.ok) throw new Error('The website mod service is unavailable. This host must run the GD Node server to prepare mods.');
+    // A failed job is not final: the server retries packages whose failure was
+    // transient or predates the current build baseline, and otherwise returns
+    // the recorded failure without rebuilding.
+    const known = new Set(((await response.json()).jobs || []).filter(job => job.state !== 'failed').map(job => job.sha256));
+    const db = await new Promise((resolve,reject) => {
+      const request=indexedDB.open('gd_port_v6',1);
+      request.onsuccess=()=>resolve(request.result); request.onerror=()=>reject(request.error);
+    });
+    let archives;
+    try {
+      archives=await new Promise((resolve,reject)=>{
+        const rows=[],transaction=db.transaction('files','readonly'),cursor=transaction.objectStore('files').openCursor();
+        cursor.onsuccess=()=>{const row=cursor.result;if(!row)return;
+          if(/^c:\\game\\geode\\mods\\[^\\]+\.geode$/i.test(String(row.key))) rows.push([String(row.key),row.value]);
+          row.continue();};
+        transaction.oncomplete=()=>resolve(rows); transaction.onerror=()=>reject(transaction.error);
+      });
+    } finally { db.close(); }
+    for (const [path,data] of archives) {
+      const hash=await packageHash(data);
+      installedModHashes.add(hash);
+      if(known.has(hash))continue;
+      submittingMods++;updateBuildWarning();
+      try {
+        modStatus('Preparing an installed dependency for the browser...');
+        const uploaded=await fetch(modURL('install'),{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Mod-Filename':path.split('\\').pop()},body:data});
+        const job=await uploaded.json();
+        if(!uploaded.ok)throw new Error(job.error||'Unable to prepare an installed mod');
+        known.add(hash);watchInstall(job);
+      } finally {submittingMods--;updateBuildWarning();}
+    }
+  };
+  const loadRuntime = async () => {
+    // A downloaded native DLL becomes usable only after its browser build is
+    // published. In particular, Geode's own restart can happen before that.
+    while (true) {
+      const selection = await fetch(modURL('runtime.json'), { cache: 'no-store' });
+      if (!selection.ok) throw new Error(`the game files (runtime.json) are not on ${GD_FILE_HOSTS.join(', ')}`);
+      runtime = await selection.json();
+      const compiled = new Set((runtime.mods || []).map(mod => mod.sha256));
+      await gdServerReady;
+      const response = await fetch(modURL('status'), { cache: 'no-store' }).catch(() => null);
+      if (!response?.ok) console.warn(`[gd-server] ${GD_SERVER_URL} is unavailable: online features will not work`);
+      const latest = new Map();
+      for (const job of (response?.ok ? (await response.json()).jobs : []) || []) if (installedModHashes.has(job.sha256) && !compiled.has(job.sha256) && !latest.has(job.mod_id)) latest.set(job.mod_id, job);
+      const pending = [...latest.values()].filter(job => job.state === 'queued' || job.state === 'building');
+      if (!pending.length) {
+        // A mod that cannot be prepared must not lock the player out of the
+        // game. Start without it; Geode reports the unloaded mod normally.
+        const failed = [...latest.values()].filter(job => job.state === 'failed');
+        if (failed.length) {
+          for (const job of failed) installJobs.set(job.job_id, job);
+          renderInstallJobs();
+          modStatus(`Starting without ${failed.map(job => job.name || job.mod_id).join(', ')}: this mod could not be prepared for the browser. Your saves are kept.`);
+          console.warn('Mods not prepared for the browser:', failed.map(job => `${job.mod_id} ${job.version}: ${(job.error || job.phase || '').slice(-400)}`).join(' | '));
+        }
+        break;
+      }
+      status(`Preparing ${pending.map(job => job.name).join(', ')} for the browser...`);
+      for (const job of pending) watchInstall(job);
+      await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+    const base = new URL(runtime.base_url || './', siteRoot);
+    if (base.origin !== siteRoot.origin) throw new Error('Invalid website runtime location');
+    const splitResponse = await fetch(runtime.split_manifest ? new URL(runtime.split_manifest, siteRoot) : new URL('split-assets.json', base), { cache: 'no-store' });
+    if (!splitResponse.ok) throw new Error('The split game files are unavailable');
+    const assets = await splitResponse.json();
+    const loader = createSplitLoader(assets, $('loading-text'), { baseURL: base.href, concurrency: 2, streaming: true });
+    startupAssets = loader;
+    await loader.download();
+    await new Promise((resolve, reject) => {
+      fetch(new URL('gd.js', base).href).then(r => { if (!r.ok) throw new Error(); return r.text(); }).then(code => {
+        const script = document.createElement('script'); script.src = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+        script.onload = resolve; script.onerror = () => reject(new Error('Unable to load the game runtime'));
+        document.head.appendChild(script);
+      }).catch(() => reject(new Error('Unable to download the game runtime from ' + GD_FILE_HOSTS.join(', '))));
+    });
+    M.locateFile = file => loader.resolveAsset(new URL(file, base).href);
+    M.imageURL = loader.resolveAsset(new URL(runtime.image_url || 'image.bin', siteRoot).href);
+    M.runtimeRevision = runtime.revision;
+    try {
+      const response = await fetch(modURL('status'), { cache: 'no-store' });
+      if (response.ok) for (const job of (await response.json()).jobs || []) {
+        if (!installedModHashes.has(job.sha256)) continue;
+        if ((runtime.mods || []).some(mod => mod.sha256 === job.sha256)) continue;
+        if (job.state === 'queued' || job.state === 'building' || (job.state === 'ready' && job.revision !== runtime.revision && !(runtime.mods || []).some(mod => mod.sha256 === job.sha256))) watchInstall(job);
+      }
+    } catch (error) { console.warn('[mods] pending installation status unavailable:', error); }
+  };
+  // Browser launch arguments and runtime settings.
+  // Low-end machines (most school Chromebooks: 2-4 cores, 4 GB, integrated
+  // graphics) render at most 720 lines and present at the display's refresh
+  // rate. Frames beyond the refresh rate are never shown; the core they used
+  // is what the browser needs to optimize the game code in the background.
+  const chromebook = /CrOS/.test(navigator.userAgent), cores = navigator.hardwareConcurrency || 2, memoryGB = navigator.deviceMemory || 8;
+  // Phones and tablets (a touch screen as the main input) get the low-end settings: 720 lines, less file cache.
+  const touchDevice = matchMedia('(pointer: coarse)').matches;
+  const lowEnd = chromebook || touchDevice || cores <= 4 || memoryGB <= 4, smallGPU = chromebook || touchDevice || cores <= 2 || memoryGB <= 4, lowMemory = chromebook || touchDevice || memoryGB <= 4;
+  const res = (() => {
+    const m = /^(\d+)x(\d+)$/.exec(q.get('res') || '');
+    if (m && +m[1] >= 320 && +m[1] <= 15360 && +m[2] >= 180 && +m[2] <= 8640) return [+m[1], +m[2]];
+    const dpr = window.devicePixelRatio || 1;
+    // Geometry Dash is landscape only: a phone held upright still gets a landscape screen.
+    let width = Math.max(1, Math.round(Math.max(screen.width, screen.height) * dpr)), height = Math.max(1, Math.round(Math.min(screen.width, screen.height) * dpr));
+    if (smallGPU && height > 768) { width = Math.max(1, Math.round(width * 720 / height)); height = 720; }
+    return [width, height];
+  })();
+  const aspect = res[0] / res[1];
+  canvas.width = res[0]; canvas.height = res[1];
+  const vh = CSS.supports('height', '100dvh') ? '100dvh' : '100vh';   // the visible height, without mobile browser bars
+  canvas.style.width = `min(100vw, calc(${vh} * ${aspect}))`;
+  canvas.style.height = `min(${vh}, calc(100vw / ${aspect}))`;
+  const launchArgs = () => {
+    const base = q.has('args') ? q.get('args') : '';
+    return base.replace(/-screen-width\s+\d+/gi, `-screen-width ${res[0]}`).replace(/-screen-height\s+\d+/gi, `-screen-height ${res[1]}`).replace(/-ResX=\d+/gi, `-ResX=${res[0]}`).replace(/-ResY=\d+/gi, `-ResY=${res[1]}`);
+  };
+
+  const toggle = (el, on) => { el.style.display = (on ?? (el.style.display === 'none' || !el.style.display)) ? 'block' : 'none'; };
+  // ---- input -> guest window messages
+  const ev = (name, ...a) => { if (M && M['_' + name]) M['_' + name](...a); };
+  const locked = () => document.pointerLockElement === canvas;
+  const pos = e => { const r = canvas.getBoundingClientRect(), cw = (M && M.canvasW) || canvas.width, ch = (M && M.canvasH) || canvas.height; return [Math.round((e.clientX - r.left) * cw / r.width), Math.round((e.clientY - r.top) * ch / r.height)]; };
+  // ---- touch devices: a touch is the left mouse button. Another finger while one is down is a new press, as on GD
+  // mobile; the button stays held until the last finger lifts. The first touch end enters full screen in landscape.
+  const kbd = $('kbd-input');
+  const fullScreen = () => {
+    const page = document.documentElement;
+    if (document.fullscreenElement || !page.requestFullscreen) return Promise.resolve();
+    return page.requestFullscreen({ navigationUI: 'hide' }).then(() => screen.orientation?.lock?.('landscape')).catch(() => {});
+  };
+  const touches = new Set(); let touchLead = null, autoFull = touchDevice;
+  canvas.addEventListener('pointerdown', e => {
+    if (e.pointerType === 'mouse') return;
+    e.preventDefault();                                   // no emulated mouse events after this touch
+    selectAll = false;
+    if (document.activeElement !== kbd) canvas.focus();
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+    const [x, y] = pos(e);
+    if (touches.size) ev('rxc_ev_mouse', 2, x, y, 0, 0);
+    touches.add(e.pointerId); touchLead = e.pointerId;
+    ev('rxc_ev_mouse', 0, x, y, 0, 0); ev('rxc_ev_mouse', 1, x, y, 0, 0);
+  });
+  canvas.addEventListener('pointermove', e => { if (e.pointerType !== 'mouse' && e.pointerId === touchLead && touches.has(e.pointerId)) { const [x, y] = pos(e); ev('rxc_ev_mouse', 0, x, y, 0, 0); } });
+  const touchEnd = e => {
+    if (e.pointerType === 'mouse' || !touches.delete(e.pointerId)) return;
+    if (e.pointerId === touchLead) touchLead = [...touches].pop() ?? null;
+    if (!touches.size) { const [x, y] = pos(e); ev('rxc_ev_mouse', 2, x, y, 0, 0); requestSave(false); }
+    if (autoFull && e.type === 'pointerup') { autoFull = false; fullScreen(); }
+  };
+  canvas.addEventListener('pointerup', touchEnd); canvas.addEventListener('pointercancel', touchEnd);
+  $('rotate').addEventListener('click', fullScreen);
+  // Text: the on-screen keyboard types into a hidden field; what changed in it becomes key presses and characters.
+  // A leading '_' stays in the field, so a backspace with nothing typed still changes it.
+  const pressKey = (vk, sc, ch) => { ev('rxc_ev_key', 1, vk, sc, 0); if (ch) ev('rxc_ev_char', ch); ev('rxc_ev_key', 0, vk, sc, 0); };
+  let typed = '_';
+  const resetTyping = () => { kbd.value = typed = '_'; };
+  kbd.addEventListener('input', () => {
+    const now = kbd.value; let same = 0;
+    while (same < now.length && same < typed.length && now[same] === typed[same]) same++;
+    for (let i = same; i < typed.length; i++) pressKey(0x08, 0x0E, 8);
+    for (let i = same; i < now.length; i++) { const ch = now.charCodeAt(i); if (ch >= 32) ev('rxc_ev_char', ch); }
+    typed = now;
+    if (!now.startsWith('_') || now.length > 48) resetTyping();
+  });
+  kbd.addEventListener('keydown', e => {
+    if (e.key === 'Enter') { pressKey(0x0D, 0x1C, 0x0D); resetTyping(); kbd.blur(); canvas.focus(); e.preventDefault(); }
+    else if (e.key === 'Escape') { pressKey(0x1B, 0x01, 0x1B); kbd.blur(); canvas.focus(); e.preventDefault(); }
+    else if (e.key.length > 1 && !['Backspace', 'Unidentified', 'Process', 'Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(e.key) && K[e.code]) {
+      const k = K[e.code]; ev('rxc_ev_key', 1, k[0], k[1], k[2] ? 2 : 0); ev('rxc_ev_key', 0, k[0], k[1], k[2] ? 2 : 0); e.preventDefault();
+    }
+  });
+  $('kbd-btn').addEventListener('click', () => { resetTyping(); kbd.focus(); });
+  // Left/right buttons for platformer levels (A and D; a tap on the game is the jump).
+  for (const button of $('touch-arrows').children) {
+    const vk = +button.dataset.vk, sc = +button.dataset.sc; let held = null;
+    const up = e => { if (held !== e.pointerId) return; held = null; button.classList.remove('down'); ev('rxc_ev_key', 0, vk, sc, 0); };
+    button.addEventListener('pointerdown', e => { e.preventDefault(); if (held !== null) return; held = e.pointerId; try { button.setPointerCapture(e.pointerId); } catch (_) {} button.classList.add('down'); ev('rxc_ev_key', 1, vk, sc, 0); });
+    button.addEventListener('pointerup', up); button.addEventListener('pointercancel', up); button.addEventListener('lostpointercapture', up);
+    button.addEventListener('contextmenu', e => e.preventDefault());
+  }
+  // ---- site menu: offline play, and on touch devices the keyboard, full screen and the left/right buttons
+  const siteMenu = $('site-menu'), siteBtn = $('site-btn');
+  const showOffline = s => {
+    $('offline-status').textContent = gdOffline.describe(s);
+    const busy = s.progress && s.progress.phase !== 'error';
+    $('offline-save').disabled = busy || !s.supported;
+    $('offline-save').textContent = s.saved ? 'Update offline copy' : 'Save for offline play';
+    $('offline-remove').hidden = !s.saved || busy;
+    siteBtn.textContent = busy && s.progress.phase === 'saving' && !s.progress.quiet ? `▾ Saving ${s.progress.totalBytes ? Math.floor(100 * s.progress.doneBytes / s.progress.totalBytes) : 0}%` : '▾ Menu';
+  };
+  gdOffline.onChange(showOffline);
+  siteBtn.addEventListener('click', () => { const open = siteMenu.hidden; siteMenu.hidden = !open; siteBtn.setAttribute('aria-expanded', String(open)); $('site').classList.toggle('open', open); if (open) showOffline(gdOffline.status()); });
+  $('offline-save').addEventListener('click', () => { requestSave(true); gdOffline.save().catch(error => console.warn('[offline] save failed:', error)); });
+  $('offline-remove').addEventListener('click', () => { if (confirm('Remove the offline copy of the game? Your saves and levels are kept.')) gdOffline.remove(); });
+  if (touchDevice) {
+    $('kbd-btn').hidden = false; $('touch-tools').hidden = false;
+    $('fullscreen-btn').addEventListener('click', fullScreen);
+    $('arrows-btn').addEventListener('click', () => {
+      const show = $('touch-arrows').hidden; $('touch-arrows').hidden = !show;
+      $('arrows-btn').setAttribute('aria-pressed', String(show)); $('arrows-btn').textContent = show ? 'Hide left/right buttons' : 'Show left/right buttons';
+    });
+    $('hint').textContent = 'Tap to click. Menu (top) has typing, full screen and offline play.';
+  }
+  // ---- clipboard and text boxes (rt/win32/clipboard.c). Ctrl+V: the game pastes with its own Ctrl+V, so the
+  // browser's paste event puts the clipboard text in the runtime first, then the key goes on. Ctrl+C / Ctrl+X copy
+  // (and clear) the whole focused text box; what the game copies is written to the browser clipboard. Ctrl+A selects
+  // the whole text: the next paste, typed character, Backspace or Delete replaces or removes all of it.
+  // Keys wait in order behind a pending paste or clear (gate), so the game sees them as typed.
+  let gate = null, selectAll = false, pasteWait = null;
+  const queue = fn => { const mine = gate = (gate || Promise.resolve()).then(fn).catch(() => {}); mine.then(() => { if (gate === mine) gate = null; }); };
+  const send = fn => gate ? queue(fn) : fn();
+  const textCommand = command => {                            // 1 copy, 2 cut, 3 clear; done after the next game frame
+    if (!M || !M._rxc_text_command) return Promise.resolve();
+    const target = M._rxc_text_command_done() + 1; M._rxc_text_command(command);
+    return new Promise(resolve => { const t0 = performance.now(); const poll = () => M._rxc_text_command_done() >= target || performance.now() - t0 > 500 ? resolve() : setTimeout(poll, 4); poll(); });
+  };
+  const setClipboard = text => {
+    if (!M || !M._rxc_clipboard_set) return;
+    const n = M.lengthBytesUTF8(text) + 1, at = M._malloc(n);
+    if (!at) return;
+    M.stringToUTF8(text, at, n); M._rxc_clipboard_set(at); M._free(at);
+  };
+  const writeClipboard = text => {
+    const fallback = () => {
+      const focused = document.activeElement, area = document.createElement('textarea');
+      area.value = text; area.style.cssText = 'position:fixed;left:0;top:0;opacity:0';
+      document.body.appendChild(area); area.select();
+      try { document.execCommand('copy'); } catch (_) {}
+      area.remove(); (focused || canvas).focus?.();
+    };
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).catch(fallback); else fallback();
+  };
+  document.addEventListener('paste', e => {
+    if (!started || e.target === kbd || !pasteWait) return;
+    pasteWait.text = e.clipboardData?.getData('text/plain') || ''; e.preventDefault(); pasteWait.resolve();
+  });
+  const MODIFIERS = new Set(['Control', 'Shift', 'Alt', 'Meta', 'CapsLock']), heldAlone = new Set();
+  addEventListener('keydown', e => {
+    if (!started || e.target === kbd) return;
+    if (e.code === 'F9') { toggle($('log')); e.preventDefault(); return; }
+    const k = K[e.code]; if (!k) return;
+    const shortcut = (e.ctrlKey || e.metaKey) && !e.altKey && !e.repeat ? e.code : '';
+    // Cmd on a Mac: the game expects Ctrl, so the shortcut is sent as a whole Ctrl+key press.
+    const asCtrl = shortcut && e.metaKey && !e.ctrlKey;
+    const down = () => {
+      if (asCtrl) { ev('rxc_ev_key', 1, 0x11, 0x1D, 0); ev('rxc_ev_key', 1, k[0], k[1], k[2] ? 2 : 0); ev('rxc_ev_key', 0, k[0], k[1], k[2] ? 2 : 0); ev('rxc_ev_key', 0, 0x11, 0x1D, 0); return; }
+      ev('rxc_ev_key', 1, k[0], k[1], (e.repeat ? 1 : 0) | (k[2] ? 2 : 0));
+      if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) ev('rxc_ev_char', e.key.charCodeAt(0));
+      else if (e.code === 'Enter' || e.code === 'Backspace' || e.code === 'Tab' || e.code === 'Escape') ev('rxc_ev_char', k[0]);
+    };
+    if (asCtrl) heldAlone.add(e.code);
+    if (shortcut === 'KeyV') {
+      // No preventDefault: that would cancel the paste event. Without one (no clipboard access), paste what the game has.
+      const replace = selectAll, wait = pasteWait = { text: null }; selectAll = false;
+      const pasted = new Promise(resolve => { wait.resolve = resolve; setTimeout(resolve, 150); });
+      queue(async () => { await pasted; if (pasteWait === wait) pasteWait = null; if (wait.text !== null) setClipboard(wait.text); });
+      if (replace) queue(() => textCommand(3));
+      queue(down);
+      return;
+    }
+    if (shortcut === 'KeyA') { selectAll = true; send(down); }
+    else if (shortcut === 'KeyC') { send(down); queue(() => textCommand(1)); }
+    else if (shortcut === 'KeyX') { selectAll = false; send(down); queue(() => textCommand(2)); }
+    else if (selectAll && !MODIFIERS.has(e.key)) {
+      selectAll = false;
+      if (e.code === 'Backspace' || e.code === 'Delete') queue(() => textCommand(3));
+      else { if (e.key.length === 1 && !e.ctrlKey && !e.altKey && !e.metaKey) queue(() => textCommand(3)); send(down); }
+    } else send(down);
+    e.preventDefault();
+  });
+  addEventListener('keyup', e => {
+    if (!started || e.target === kbd) return; const k = K[e.code]; if (!k) return;
+    e.preventDefault();
+    if (heldAlone.delete(e.code)) return;                     // a Cmd shortcut already released its key
+    send(() => ev('rxc_ev_key', 0, k[0], k[1], k[2] ? 2 : 0)); requestSave(false);
+  });
+  canvas.addEventListener('mousemove', e => {
+    if (locked()) { if (e.movementX || e.movementY) ev('rxc_ev_mouse_raw', e.movementX, e.movementY, 0); }
+    else {
+      const [x, y] = pos(e); ev('rxc_ev_mouse', 0, x, y, 0, 0);
+      // Windows raw input reports mouse deltas whether or not the cursor is locked: games that read the mouse through
+      // WM_INPUT get them as well as the absolute position
+      if ((e.movementX || e.movementY) && M && M._rxc_raw_mouse_wanted && M._rxc_raw_mouse_wanted()) ev('rxc_ev_mouse_raw', e.movementX, e.movementY, 1);
+    }
+  });
+  canvas.addEventListener('mousedown', e => {
+    canvas.focus(); selectAll = false;
+    const [x, y] = locked() ? [-1, -1] : pos(e); ev('rxc_ev_mouse', 1, x, y, e.button, 0); e.preventDefault();
+  });
+  addEventListener('mouseup', e => { if (!started) return; const [x, y] = locked() ? [-1, -1] : pos(e); ev('rxc_ev_mouse', 2, x, y, e.button, 0); requestSave(false); });
+  canvas.addEventListener('wheel', e => { ev('rxc_ev_mouse', 3, -1, -1, 0, -Math.sign(e.deltaY) * 120); e.preventDefault(); }, { passive: false });
+  canvas.addEventListener('contextmenu', e => e.preventDefault());
+  addEventListener('focus', () => ev('rxc_ev_focus', 1)); addEventListener('blur', () => { ev('rxc_ev_focus', 0); requestSave(true); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) requestSave(true); });
+  canvas.addEventListener('webglcontextlost', e => { window.__rxcLost = true; status('The graphics context was lost (GPU reset). Reload the page to continue.'); $('overlay').classList.remove('hidden'); });
+  document.addEventListener('pointerlockchange', () => $('hint').classList.toggle('show', started && !locked()));
+
+  // ---- audio: an AudioWorklet playing the PCM the game's audio device produces (rt/win32/wasapi.c). A small jitter
+  // buffer: playback starts with 80 ms queued and increases that target after an underrun, so late delivery plays in longer pieces instead of
+  // crackling; a gap decays to silence and the stream fades back in (no clicks); a backlog over 350 ms (the game ran
+  // ahead of the device) skips to 150 ms. Every second it reports underruns ({a: stats}: frames of silence, gaps,
+  // frames dropped, queue low/high in frames) - globalThis.__rxcAudio, read by tools/mc2bench.py.
+  const WORKLET = `class GD_PortOut extends AudioWorkletProcessor {
+    constructor() { super(); this.q = []; this.off = 0; this.queued = 0; this.play = false; this.began = false; this.gain = 1; this.l = 0; this.r = 0; this.k = 0;
+      // Latency is what waits in this queue. target is the fill playback starts at: a gap raises it, calm half-seconds
+      // lower it again, and a steady surplus above it (the window's minimum fill) is dropped, so a stall while loading
+      // does not delay every later sound.
+      this.target = sampleRate * 0.06; this.floor = sampleRate * 0.05; this.win = 1e9; this.calm = true; this.wk = 0;
+      this.st = { starve: 0, gaps: 0, drop: 0, trim: 0, qmin: 1e9, qmax: 0 };
+      this.port.onmessage = e => { if (e.data && e.data.reset) { this.q = []; this.off = this.queued = 0; this.play = this.began = false; this.target = sampleRate * 0.06; this.win = 1e9; this.calm = true; this.gain = 0; this.l = this.r = 0; return; }
+        this.q.push(e.data); this.queued += e.data.length / 2;
+        if (this.queued > sampleRate * 0.35) { while (this.q.length > 1) { const f = this.q[0].length / 2 - this.off; if (this.queued - f < Math.max(sampleRate * 0.15, this.target)) break; this.q.shift(); this.queued -= f; this.st.drop += f; this.off = 0; } this.gain = 0; } }; }
+    process(inputs, outputs) { const out = outputs[0], L = out[0], R = out[1] || out[0], n = L.length; let i = 0;
+      if (!this.play && this.queued >= this.target) { this.play = true; this.began = true; this.gain = 0; }
+      if (this.play) {
+        while (i < n && this.q.length) { const b = this.q[0], frames = b.length / 2, take = Math.min(n - i, frames - this.off);
+          for (let k = 0; k < take; k++) { const g = this.gain; L[i + k] = b[(this.off + k) * 2] * g; R[i + k] = b[(this.off + k) * 2 + 1] * g; if (g < 1) this.gain = Math.min(1, g + 1 / 128); }
+          i += take; this.off += take; this.queued -= take; if (this.off >= frames) { this.q.shift(); this.off = 0; } }
+        if (i) { this.l = L[i - 1]; this.r = R[i - 1]; }
+        if (i < n) { this.play = false; this.target = Math.min(sampleRate * 0.24, this.target + sampleRate * 0.04); this.st.gaps++; this.calm = false; }
+        else if (this.queued < this.win) this.win = this.queued;
+      }
+      if (++this.wk >= 188) {                                     // every ~0.5 s of 128-frame quanta
+        this.wk = 0;
+        if (this.calm) this.target = Math.max(this.floor, this.target - sampleRate * 0.01);
+        let cut = this.play && this.win < 1e9 ? Math.floor(this.win - this.target) : 0;
+        if (cut > sampleRate * 0.02) {
+          this.st.trim += cut; this.gain = 0;
+          while (cut > 0 && this.q.length) { const f = this.q[0].length / 2, d = Math.min(cut, f - this.off); this.off += d; this.queued -= d; cut -= d; if (this.off >= f) { this.q.shift(); this.off = 0; } }
+        }
+        this.win = 1e9; this.calm = true;
+      }
+      if (i < n && this.began) this.st.starve += n - i;
+      for (; i < n; i++) { this.l *= 0.9; this.r *= 0.9; L[i] = this.l; R[i] = this.r; }
+      if (this.queued < this.st.qmin) this.st.qmin = this.queued; if (this.queued > this.st.qmax) this.st.qmax = this.queued;
+      if (++this.k % 375 === 0) { this.st.targetMs = this.target * 1000 / sampleRate; this.port.postMessage({ a: this.st }); this.st = { starve: 0, gaps: 0, drop: 0, trim: 0, qmin: 1e9, qmax: 0 }; }
+      return true; } }
+  registerProcessor('gd_port-out', GD_PortOut);`;
+  async function startAudio(M) {
+    try {
+      const ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+      M.audioContext = ctx; M.soundOn = true;
+      ctx.resume().catch(() => {});
+      const ensureAudio = () => { if (ctx.state !== 'running') ctx.resume().catch(() => {}); };
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) ensureAudio(); });
+      addEventListener('focus', ensureAudio);
+      addEventListener('pointerdown', ensureAudio, true);
+      addEventListener('keydown', ensureAudio, true);
+      await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' })));
+      const node = new AudioWorkletNode(ctx, 'gd_port-out', { numberOfInputs: 0, outputChannelCount: [2] });
+      node.connect(ctx.destination); M.audioNode = node;
+      const an = ctx.createAnalyser(); an.fftSize = 2048; node.connect(an);
+      window.rxcAudioLevel = async ms => {
+        const buf = new Float32Array(an.fftSize), end = performance.now() + (ms || 3000); let n = 0, sum = 0, peak = 0, loud = 0, polls = 0;
+        while (performance.now() < end) { an.getFloatTimeDomainData(buf); let s = 0; for (const v of buf) { s += v * v; if (Math.abs(v) > peak) peak = Math.abs(v); } sum += s; n += buf.length; polls++; if (Math.sqrt(s / buf.length) > 0.001) loud++; await new Promise(r => setTimeout(r, 40)); }
+        return { state: ctx.state, rms: Math.sqrt(sum / Math.max(1, n)), peak, audibleFraction: loud / Math.max(1, polls), destinationChannels: ctx.destination.channelCount };
+      };
+      // underrun totals since the last read (tools/mc2bench.py reads and resets them)
+      node.port.onmessage = e => { const a = e.data.a, t = globalThis.__rxcAudio || (globalThis.__rxcAudio = { starve: 0, gaps: 0, drop: 0, qmin: 1e9, qmax: 0 });
+        t.starve += a.starve; t.gaps += a.gaps; t.drop += a.drop; t.trim = (t.trim || 0) + (a.trim || 0); t.qmin = Math.min(t.qmin, a.qmin); t.qmax = Math.max(t.qmax, a.qmax); t.targetMs = a.targetMs; };
+    } catch (e) { console.warn('[audio] unavailable:', e); }
+  }
+
+  // ---- debug: window.rxcDump(glTexture, w, h, isFloat, name) reads a render target back from the graphics worker and POSTs it
+  // as a PNG to the dev server (tools/serve_web.py -> build/<name>/shots/<name>.png). Texture ids come from the pass log
+  // (window.gd_port.gfxWorker.postMessage({passlog: 1}), lines "-> rt texN").
+  window.rxcProfile = async (ms, name) => {
+    const P = new Profiler({ sampleInterval: 1, maxBufferSize: 200000 });
+    await new Promise(r => setTimeout(r, ms || 5000));
+    const t = await P.stop(), self = new Map(), incl = new Map(), fname = i => { const f = t.frames[i]; return f ? (f.name || '?') + (f.resourceId !== undefined && !f.name ? '@' + f.line : '') : '?'; };
+    let n = 0;
+    for (const s of t.samples) {
+      if (s.stackId === undefined) continue; n++;
+      let st = t.stacks[s.stackId]; const top = fname(st.frameId); self.set(top, (self.get(top) || 0) + 1);
+      const seen = new Set(); while (st) { const nm = fname(st.frameId); if (!seen.has(nm)) { seen.add(nm); incl.set(nm, (incl.get(nm) || 0) + 1); } st = st.parentId !== undefined ? t.stacks[st.parentId] : null; }
+    }
+    const top = (m, k) => [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, k).map(([f, c]) => `${(100 * c / n).toFixed(1)}% ${f}`);
+    const out = { samples: n, self: top(self, 80), inclusive: top(incl, 120) };
+    await fetch('/upload/' + (name || 'profile') + '.json', { method: 'POST', body: JSON.stringify(out, null, 1) });
+    return n;
+  };
+  window.rxcDump = (tex, w, h, fl, name) => window.gd_port.gfxWorker.postMessage({ readtex: [tex, w, h, fl ? 1 : 0, name || ('tex' + tex)] });
+  function rxcImage(im) {
+    const c = new OffscreenCanvas(im.w, im.h); c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(im.data.buffer), im.w, im.h), 0, 0);
+    c.convertToBlob({ type: 'image/png' }).then(b => fetch('/upload/' + im.name + '.png', { method: 'POST', body: b })).then(() => console.log('[dump] uploaded ' + im.name));
+  }
+
+  const PROG_KEY = 'rxcPrograms';
+  const loadLearned = () => { try { const a = JSON.parse(localStorage.getItem(PROG_KEY) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+  const saveLearned = () => {
+    const cur = globalThis.__rxcPrograms; if (!cur || !cur.length) return;
+    try { const all = new Set(loadLearned()); for (const k of cur) all.add(k); localStorage.setItem(PROG_KEY, JSON.stringify([...all].slice(-8000))); } catch (e) {}
+  };
+
+  // ---- start
+  const bar = $('bar').firstElementChild;
+  let gameDataComplete = false;
+  const start = async () => {
+    if (started) return; started = true;
+    engineExited = false;
+    startupLogStart = performance.now(); startupLogActive = true; startupLog.classList.add('show'); startupLog.textContent = '[0.0s] Starting...\n';
+    status('Loading engine...'); bar.parentElement.classList.add('indeterminate');
+    const t0 = performance.now();
+    M = {
+      databaseName: 'gd_port_v6',
+      canvas, arguments: [launchArgs()], // Pacing follows GD's own Vertical Sync setting (wglSwapIntervalEXT) unless low-end: see library.js
+      yieldMode: lowEnd ? 'auto' : undefined, fpsCap: 0,
+      fileCacheMB: lowMemory ? 64 : 128,
+      pauseWorkPending: () => !!(M && M._rxc_gd_save_pending && M._rxc_gd_save_pending()),
+      extraPersistentRoots: ['C:\\game\\geode'],
+      onFileCommitted: committedFile,
+      onExit: code => { engineExited = true; M?.disposeRuntime?.(); if (releaseGameSlot) { releaseGameSlot(); releaseGameSlot = null; } { const fatal = globalThis.__rxcFatal || ''; const why = /out of memory/i.test(fatal) ? ': it ran out of memory' : fatal ? ': ' + fatal.slice(0, 160) : ''; modStatus(code ? `The game stopped (${code})${why}.` : 'The game has closed.'); } $('mod-restart').textContent = 'Restart game'; $('mod-restart').hidden = false; if (globalThis.__rxcFatalLog) { const text = crashText(); crashShow(text); $('mod-crash').hidden = false; $('mod-crash').onclick = () => { const link = document.createElement('a'); link.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' })); link.download = 'gd-crash-details.txt'; document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(link.href), 1000); }; } },
+      // One cooperative guest execution thread; query parameters cannot enable host workers.
+      gameBase: q.get('base') || GAME_BASE,
+      preRun: [m => { m.ENV.GD_PORT_SCREEN = res.join('x'); Object.assign(m.ENV, PORT_ENV); m.ENV.GD_PORT_DEFER_DLLS = [PORT_ENV.GD_PORT_DEFER_DLLS, ...(runtime.defer_dlls || [])].join(','); for (const [k, v] of q) if (k.startsWith('GD_PORT_')) m.ENV[k] = v; m.ENV.GD_PORT_MT = '0'; }],
+      print: s => { console.log(s); if (globalThis.__rxcSink) globalThis.__rxcSink.push(s); },
+      printErr: s => { console.error(s); if (globalThis.__rxcSink) globalThis.__rxcSink.push(s); if (!globalThis.__rxcFatal && /^(FATAL|TRAP|MISSING IMPORT|UNIMPLEMENTED|DEADLOCK|guest out of memory)/.test(s)) { globalThis.__rxcFatal = s; globalThis.__rxcFatalLog = []; } if (globalThis.__rxcFatalLog && globalThis.__rxcFatalLog.length < 600) { globalThis.__rxcFatalLog.push(s); crashSave(); } },
+      onDownloadProgress: (loaded, total) => {
+        gameDataComplete = loaded === total;
+        bar.parentElement.classList.remove('indeterminate');
+        bar.style.width = (100 * loaded / total).toFixed(1) + '%';
+        status(loaded === total ? 'Starting game...' : 'Preparing executable image...');
+      },
+      onStatus: s => {
+        if (gameDataComplete && /^starting/i.test(s)) { status('Executable image 100% downloaded - Starting game...'); return; }
+        if (!gameDataComplete) bar.parentElement.classList.add('indeterminate');
+        status(s);
+      },
+      onClipboardWrite: text => writeClipboard(text),
+      onFirstFrame: () => { startupAssets?.releaseAssets(['gd.wasm','image.bin']); const revision = runtime?.revision; setTimeout(() => gdOffline.isSaved().then(saved => saved ? gdOffline.save({ quiet: true }) : gdOffline.prune(revision)).catch(() => {}), 20000); flushStartupLog(); startupLogActive = false; bar.parentElement.classList.remove('indeterminate'); bar.style.width = '100%'; $('overlay').classList.add('hidden'); if (!watchedJobs.size) { $('mod-install').hidden = true; $('mod-restart').hidden = true; } $('hint').classList.add('show'); setTimeout(() => $('hint').classList.remove('show'), 5000); canvas.focus(); },
+    };
+    window.gd_port = M;
+    // The guest and WebGL execute cooperatively on this one engine thread.
+    // the engine loads levels synchronously (no frames for many seconds): show a spinner whenever frames stop for 1.5 s
+    setInterval(() => { const t = M.__lastPresent; $('busy').classList.toggle('show', !!t && performance.now() - t > 1500); }, 250);
+    if (q.has('logsink')) {
+      globalThis.__rxcSink = [];
+      fetch('/log?start=1', { method: 'POST', body: '' });
+      setInterval(() => { const b = globalThis.__rxcSink; if (!b.length) return; globalThis.__rxcSink = []; fetch('/log', { method: 'POST', body: b.join('\n') + '\n' }); }, 1000);
+      let dumped = 0;
+      setInterval(() => { const t = M.__lastPresent; if (t && performance.now() - t > 12000 && performance.now() - dumped > 60000 && M._rxc_dbg_thrdump) { dumped = performance.now(); M._rxc_dbg_thrdump(); } }, 2000);
+    }
+    try {
+      while (!(await acquireGameSlot())) {
+        bar.parentElement.classList.remove('indeterminate');
+        status('Geometry Dash is running in another tab. Waiting for that game to close...');
+        await new Promise(resolve => setTimeout(resolve, 1500));
+      }
+      gdOffline.register();   // offline.js / sw.js: later fetches can be kept for offline play
+      await migrateGDSaves();
+      await configureGDMemorySettings();
+      await applyGDPortPolicy();
+      await gdServerReady;                                 // installed mods are checked with the chosen GD server
+      await reconcileSavedMods();
+      await startAudio(M); // Sound resumes on a normal game interaction if autoplay is blocked.
+      await loadRuntime();
+      GD_Port(M).catch(e => { if (M.runtimeDisposed) return; status('Failed to start: ' + e); console.error(String(e && e.stack || e)); if (globalThis.__rxcSink) globalThis.__rxcSink.push('[web] main thread crashed: ' + (e && e.stack ? e.stack : e)); });
+    } catch (error) { status('Failed to start: ' + error.message); console.error(error); }
+    // the page stays interactive while main() runs on its own JSPI stack; clicking the canvas captures the mouse
+    canvas.focus();
+  };
+  if (supported) start().catch(error => { status('Failed to start: ' + error.message); console.error(error); });
+})();
+</script>
+</body></html>
