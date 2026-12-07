@@ -6,7 +6,7 @@
    GD_FILES: where the game files are, tried in order; the folder this page is served from is tried last.
    Test overrides: ?server=URL,URL and ?files=URL,URL */
 const GD_SERVER = ["http://127.0.0.1:8120/"];
-const GD_FILES = ["https://cdn.jsdelivr.net/gh/web-ports/geometry-dash@latest/", "https://raw.githack.com/web-ports/geometry-dash/main/", "https://raw.githubusercontent.com/web-ports/geometry-dash/main/"];
+const GD_FILES = ["https://cdn.jsdelivr.net/gh/web-ports/geometry-dash@fb8ba5773db978268593d55d081e0d58c5e65645/", "https://raw.githack.com/web-ports/geometry-dash/fb8ba5773db978268593d55d081e0d58c5e65645/", "https://raw.githubusercontent.com/web-ports/geometry-dash/fb8ba5773db978268593d55d081e0d58c5e65645/"];
 (() => {
   const q = new URLSearchParams(location.search), folder = value => { const u = new URL(value.trim(), location.href); if (!/^https?:$/.test(u.protocol)) throw new Error('not http'); if (!u.pathname.endsWith('/')) u.pathname += '/'; u.search = u.hash = ''; return u.href; };
   const list = (param, fallback) => (q.get(param) ? q.get(param).split(',') : [].concat(fallback)).filter(Boolean).map(folder);
@@ -57,6 +57,7 @@ const GD_FILES = ["https://cdn.jsdelivr.net/gh/web-ports/geometry-dash@latest/",
   };
 })();
 </script><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Geometry Dash / Geode</title>
 <style>
   :root { color-scheme: dark; --bg: #07080a; --panel: rgba(12, 14, 18, 0.86); --ink: #e8ecf1; --dim: #8b95a3; --accent: #5fbf3f; }
   * { box-sizing: border-box; }
