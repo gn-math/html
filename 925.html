@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Exit Path</title>
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: black;
+      overflow: hidden;
+      height: 100%;
+      width: 100%;
+    }
+    #flash-container {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      background: black;
+      overflow: hidden;
+    }
+
+    ruffle-player { width: 100%; height: 100%; display: block; background: black; }
+  </style>
+
+  <script src="https://cdn.jsdelivr.net/npm/@ruffle-rs/ruffle@latest/ruffle.min.js"> //Maybe it will help if I set it to grab whatever the latest update is? The latest main update is 0.8 as of the time of writing (December 7th 2026)
+  </script>
+</head>
+
+<body>
+  <div id="flash-container"></div>
+  <div class="black-box" id="box-top"></div>
+  <div class="black-box" id="box-bottom"></div>
+  <div class="black-box" id="box-left"></div>
+  <div class="black-box" id="box-right"></div>
+
+  <script>
+alert("I'm going to be honest with you. As of December 7th 2026, the gameplay sometimes has minor lag. This is an issue with Ruffle's emulation and there is no known fix. However, the game is still playable start to finish. You may safely disregard this error message.");
+    const SWF_URL = "https://cdn.jsdelivr.net/gh/ap-math-class/exams@main/swf/Exit%20Path%20(MP%20Flair%20unlocked)%20(1).swf";
+
+    function resizeGame(container, boxTop, boxBottom, boxLeft, boxRight) {
+      const windowWidth = window.innerWidth;
+      const windowHeight = window.innerHeight;
+      const aspectRatio = 5.5 / 3;
+
+      let width = Math.floor(windowWidth * 1);
+      let height = Math.floor(width / aspectRatio);
+
+      if (height > windowHeight * 1) {
+        height = Math.floor(windowHeight * 1);
+        width = Math.floor(height * aspectRatio);
+      }
+
+      container.style.width = `${width}px`;
+      container.style.height = `${height}px`;
+
+      const topMargin = (windowHeight - height) / 2;
+      const leftMargin = (windowWidth - width) / 2;
+
+      boxTop.style.height = `${topMargin}px`;
+      boxBottom.style.height = `${topMargin}px`;
+      boxLeft.style.width = `${leftMargin}px`;
+      boxRight.style.width = `${leftMargin}px`;
+    }
+
+    window.addEventListener("DOMContentLoaded", async () => {
+      const container = document.getElementById("flash-container");
+      const boxTop = document.getElementById("box-top");
+      const boxBottom = document.getElementById("box-bottom");
+      const boxLeft = document.getElementById("box-left");
+      const boxRight = document.getElementById("box-right");
+
+      // Safety check: if any are missing, fail loudly instead of a white screen
+      if (!container || !boxTop || !boxBottom || !boxLeft || !boxRight) {
+        document.body.textContent = "Missing required page elements (#flash-container / black boxes).";
+        return;
+      }
+
+      const doResize = () => resizeGame(container, boxTop, boxBottom, boxLeft, boxRight);
+      window.addEventListener("resize", doResize);
+      doResize();
+
+      const ruffle = window.RufflePlayer?.newest();
+      if (!ruffle) {
+        container.textContent = "Ruffle failed to load.";
+        return;
+      }
+
+      const player = ruffle.createPlayer();
+      player.style.width = "100%";
+      player.style.height = "100%";
+      player.style.background = "black";
+      container.appendChild(player);
+
+      await player.load({ url: SWF_URL });
+    });
+  </script>
+</body>
+</html>
