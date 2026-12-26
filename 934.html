@@ -81,7 +81,6 @@ const total = Object.values(FILES).reduce((a, b) => a + b);
 const mb = n => (n / 1048576).toFixed(n < 1048576 ? 2 : 1) + " MB";
 const start = performance.now();
 let got = 0;
-
 // Change this whenever you update the game files, so players get the new ones
 const VERSION = "2.2.1.0";
 // ---- Server proxy ----
@@ -116,7 +115,6 @@ if (window.XMLHttpRequest) {
     return open.call(this, method, via(String(url)), ...rest);
   };
 }
-
 // ---- Settings (press ` in game) ----
 const LOW = (navigator.deviceMemory || 8) <= 4 || (navigator.hardwareConcurrency || 8) <= 4;
 const PRESETS = { Ultra:[0,0], High:[1,0], Medium:[.75,60], Low:[.5,45], Potato:[.35,30] };
@@ -124,7 +122,6 @@ let cfg = { res: PRESETS[LOW ? "Low" : "High"][0], fps: PRESETS[LOW ? "Low" : "H
 try { Object.assign(cfg, JSON.parse(localStorage.getItem("mvl-cfg"))); } catch {}
 let unity, last = 0, seen = 0;
 const ratio = () => cfg.res || window.devicePixelRatio || 1;
-
 const raf = window.requestAnimationFrame.bind(window);
 window.requestAnimationFrame = cb => raf(function tick(t) {
   const gap = cfg.fps ? 1000 / cfg.fps : 0;
@@ -135,7 +132,6 @@ window.requestAnimationFrame = cb => raf(function tick(t) {
   }
   cb(t);
 });
-
 function sync() {
   $("res").value = cfg.res;
   $("fps").value = cfg.fps;
@@ -150,7 +146,6 @@ $("res").onchange = e => { cfg.res = +e.target.value; sync(); };
 $("fps").onchange = e => { cfg.fps = +e.target.value; sync(); };
 $("proxy").onchange = e => { cfg.proxy = e.target.checked; sync(); };
 sync();
-
 const menu = () => { if (unity) $("cfg").classList.toggle("open"); };
 addEventListener("keydown", e => {
   if (e.code !== "Backquote") return;
@@ -159,7 +154,6 @@ addEventListener("keydown", e => {
   menu();
 }, true);
 $("gear").onclick = $("close").onclick = menu;
-
 const cacheReady = (async () => {
   try {
     for (const k of await caches.keys())
@@ -167,12 +161,10 @@ const cacheReady = (async () => {
     return await caches.open("mvl-" + VERSION);
   } catch { return null; }
 })();
-
 function show(bar, fraction) {
   bar.style.width = Math.min(100, fraction * 100) + "%";
 }
 $("amount").textContent = "0 MB / " + mb(total);
-
 async function part(file) {
   const size = FILES[file];
   const row = document.createElement("div");
@@ -182,7 +174,6 @@ async function part(file) {
   name.textContent = NAME + file;
   count.textContent = "waiting / " + mb(size);
   $("files").appendChild(row);
-
   const cache = await cacheReady;
   let res;
   try { res = await cache?.match(B + file); } catch {}
@@ -220,11 +211,9 @@ async function part(file) {
   }
   return blob;
 }
-
 async function join(files, type) {
   return URL.createObjectURL(new Blob(await Promise.all(files.map(part)), { type }));
 }
-
 function script(src) {
   return new Promise((ok, fail) => {
     const s = document.createElement("script");
@@ -234,7 +223,6 @@ function script(src) {
     document.body.appendChild(s);
   });
 }
-
 (async () => {
   const [loaderUrl, frameworkUrl, codeUrl, dataUrl] = await Promise.all([
     join(["loader.js"], "text/javascript"),
@@ -307,7 +295,6 @@ canvas{touch-action:none}
     KeyQ:["q",81], KeyT:["t",84], Space:[" ",32], ShiftLeft:["Shift",16], Escape:["Escape",27] };
   let held = new Set();
   const points = new Map();
-
   function send(type, code) {
     const [key, keyCode] = KEYS[code];
     canvas.dispatchEvent(new KeyboardEvent(type, { code, key, keyCode, which: keyCode, bubbles: true }));
