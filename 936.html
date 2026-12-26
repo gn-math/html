@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Casualties Unknown</title>
+<link rel="icon" href="https://iordbeerus.github.io/casualties-unknown-webport/TemplateData/favicon.png">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #game { position: fixed; inset: 0; }
+  #unity-canvas { display: block; width: 100%; height: 100%; background: #000; }
+  #loading { position: fixed; inset: 0; background: #000 url(https://iordbeerus.github.io/casualties-unknown-webport/TemplateData/loading.jpg) center / cover no-repeat; transition: opacity .6s; }
+  @media (orientation: portrait) { #loading { background-image: url(https://iordbeerus.github.io/casualties-unknown-webport/TemplateData/loading-tall.jpg); } }
+  #bar { position: absolute; left: 20%; right: 20%; bottom: 5%; height: 10px; border: 2px solid #fff; padding: 2px; background: #000a; }
+  #fill { height: 100%; width: 0; background: #fff; }
+  #error { position: absolute; left: 0; right: 0; bottom: 10%; color: #fff; font: 16px monospace; text-align: center; white-space: pre-wrap; }
+  #credit { position: absolute; right: 12px; top: 10px; color: #fff; font: 14px monospace; text-align: right; text-shadow: 1px 1px 2px #000; }
+</style>
+</head>
+<body>
+<div id="game"><canvas id="unity-canvas" tabindex="-1"></canvas></div>
+<div id="loading"><div id="bar"><div id="fill"></div></div><div id="error"></div><div id="credit">Game by Orsoniks<br>Ported by That Milkdud</div></div>
+<script>
+  // Single-file version of the port. The game files stay in the public GitHub repo,
+  // served by GitHub Pages. This page loads them and joins the split data parts.
+  var BASE = "https://iordbeerus.github.io/casualties-unknown-webport/";
+  var canvas = document.querySelector("#unity-canvas");
+  var loading = document.querySelector("#loading");
+  var config = {
+    dataUrl: BASE + "Build/WebGLBuild.data",
+    frameworkUrl: BASE + "Build/WebGLBuild.framework.js",
+    codeUrl: BASE + "Build/WebGLBuild.wasm",
+    streamingAssetsUrl: BASE + "StreamingAssets",
+    companyName: "Orsoniks",
+    productName: "CasualtiesUnknown",
+    productVersion: "1.0",
+  };
+  function fail(message) { document.querySelector("#error").textContent = "Could not load the game.\n" + message; }
+  // GitHub Pages can not serve Git LFS files, and it rejects files over 100 MB.
+  // The data file is split into parts listed in Build/WebGLBuild.data.parts.json.
+  // This wrapper joins the parts into one stream when Unity asks for the data file.
+  var realFetch = window.fetch.bind(window);
+  var partsInfo = null;
+  function loadPartsInfo() {
+    if (!partsInfo) {
+      partsInfo = realFetch(BASE + "Build/WebGLBuild.data.parts.json", { cache: "no-store" }).then(function (response) {
+        if (!response.ok) throw new Error("Could not read the data parts list (HTTP " + response.status + ").");
+        return response.json();
+      });
+    }
+    return partsInfo;
+  }
+  window.fetch = function (input, init) {
+    var url = typeof input === "string" ? input : (input && input.url) || "";
+    if (url !== config.dataUrl) return realFetch(input, init);
+    return loadPartsInfo().then(function (info) {
+      var part = 0;
+      var reader = null;
+      function nextPart(controller) {
+        if (reader) {
+          return reader.read().then(function (result) {
+            if (result.done) { reader = null; return nextPart(controller); }
+            controller.enqueue(result.value);
+          });
+        }
+        if (part >= info.parts.length) { controller.close(); return Promise.resolve(); }
+        var partUrl = BASE + info.parts[part++];
+        return realFetch(partUrl, { cache: "no-store" }).then(function (response) {
+          if (!response.ok) throw new Error("Could not load " + partUrl + " (HTTP " + response.status + ").");
+          reader = response.body.getReader();
+          return nextPart(controller);
+        });
+      }
+      var stream = new ReadableStream({
+        pull: function (controller) {
+          return nextPart(controller).catch(function (error) {
+            fail(error.message || String(error));
+            controller.error(error);
+          });
+        }
+      });
+      return new Response(stream, {
+        headers: { "Content-Type": "application/octet-stream", "Content-Length": String(info.size) }
+      });
+    });
+  };
+  // Load the Unity loader from the repo, then start the game.
+  var script = document.createElement("script");
+  script.src = BASE + "Build/WebGLBuild.loader.js";
+  script.onload = function () {
+    createUnityInstance(canvas, config, function (progress) {
+      document.querySelector("#fill").style.width = 100 * progress + "%";
+    }).then(function () {
+      loading.style.opacity = 0;
+      setTimeout(function () { loading.remove(); canvas.focus(); }, 600);
+    }).catch(fail);
+  };
+  script.onerror = function () { fail("The loader file is missing. Check your internet connection."); };
+  document.body.appendChild(script);
+</script>
+</body>
+</html>
